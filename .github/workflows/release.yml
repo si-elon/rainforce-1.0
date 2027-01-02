@@ -1,0 +1,55 @@
+name: Publish Rainforce Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "rainforce/**"
+      - ".github/workflows/release.yml"
+      - "scripts/**"
+      - "README.md"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Validate installer scripts
+        run: bash -n scripts/install.sh scripts/uninstall.sh rainforce/scripts/install-from-source.sh rainforce/scripts/uninstall.sh
+      - name: Build and verify Rainforce
+        working-directory: rainforce
+        run: ./scripts/test.sh
+      - name: Verify README release summary matches package version
+        run: |
+          cd rainforce
+          bun run scripts/consistency-check.ts
+      - name: Create versioned release archive
+        id: package
+        run: |
+          VERSION="$(bun -e 'console.log(JSON.parse(await Bun.file("rainforce/package.json").text()).version)')"
+          TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          mkdir -p dist
+          tar -cJf dist/Rainforce.tar.xz --exclude=node_modules -C rainforce .
+          sha256sum dist/Rainforce.tar.xz | awk '{print $1}' > dist/Rainforce.tar.xz.sha256
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.package.outputs.tag }}" >/dev/null 2>&1; then
+            echo "Release ${{ steps.package.outputs.tag }} already exists; skipping duplicate publication."
+            exit 0
+          fi
+          gh release create "${{ steps.package.outputs.tag }}" \
+            dist/Rainforce.tar.xz \
+            dist/Rainforce.tar.xz.sha256 \
+            --title "Rainforce ${{ steps.package.outputs.version }}" \
+            --generate-notes \
+            --target "${GITHUB_SHA}"
